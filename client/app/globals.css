@@ -1,0 +1,116 @@
+@import "tailwindcss";
+
+:root {
+  --maroon-900: #321014;
+  --maroon-800: #42151B;
+  --maroon-700: #5B1E26;
+  --maroon-600: #7A2933;
+  --maroon-500: #8E3A43;
+
+  --maroon-200: #D9A6A3;
+  --maroon-100: #F3E4E3;
+  --maroon-50: #FAECEB;
+
+  --cream: #D9C6B5;
+  --off-white: #F7F7F7;
+  --white: #FFFFFF;
+  --text: #333333;
+
+  --background: var(--off-white);
+  --foreground: var(--text);
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+
+  --color-maroon-900: var(--maroon-900);
+  --color-maroon-800: var(--maroon-800);
+  --color-maroon-700: var(--maroon-700);
+  --color-maroon-600: var(--maroon-600);
+  --color-maroon-500: var(--maroon-500);
+
+  --color-maroon-200: var(--maroon-200);
+  --color-maroon-100: var(--maroon-100);
+  --color-maroon-50: var(--maroon-50);
+
+  --color-cream: var(--cream);
+  --color-off-white: var(--off-white);
+  --color-white: var(--white);
+  --color-text-main: var(--text);
+
+  --font-serif: var(--font-playfair);
+  --font-sans: var(--font-poppins);
+  --font-playfair: var(--font-playfair);
+  --font-poppins: var(--font-poppins);
+
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+}
+
+html {
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-poppins), system-ui, sans-serif;
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F3E4E3;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #5B1E26;
+  border-radius: 9999px;
+  border: 2px solid #F3E4E3;
+  transition: background 0.2s ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #321014;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #5B1E26 #F3E4E3;
+}
+
+@keyframes marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-marquee {
+  display: flex;
+  width: max-content;
+  animation: marquee 30s linear infinite;
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
+}
