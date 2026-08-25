@@ -9,8 +9,9 @@ import { syncGuestWishlistService } from '../wishlist/wishlist.service.js';
 import { getSiteSettingsService } from '../setting/setting.service.js';
 import { orderStatusEnum } from './order.validation.js';
 import ApiError from '../../utils/ApiError.js';
+import { sendMetaConversionEvent } from '../../utils/metaCapi.js';
 
-export const createOrderService = async (orderPayload, reqUser = null) => {
+export const createOrderService = async (orderPayload, reqUser = null, reqMeta = {}) => {
   const {
     customerName,
     phone,
@@ -152,7 +153,19 @@ export const createOrderService = async (orderPayload, reqUser = null) => {
         throw new ApiError(400, `Invalid product variant for product "${product.name}"`);
       }
       variant = variantMap.get(pvId.toString());
-      selectedVariantLabel = variant ? variant.label : '';
+      selectedVariantLabel = variant ? (variant.label || variant.size || '') : '';
+    } else {
+      // Fallback to active variant for product (preferring in-stock)
+      const links = await ProductVariantLink.find({ productId: pId }).populate('productVariantId');
+      const activeLinks = links.filter((l) => l.productVariantId && l.productVariantId.isActive === true);
+      link = activeLinks.find((l) => (l.quantity || 0) >= (item.quantity || 1)) || activeLinks.find((l) => (l.quantity || 0) > 0) || activeLinks[0] || null;
+      if (link && link.productVariantId) {
+        variant = link.productVariantId;
+        pvId = variant._id || variant.id;
+        selectedVariantLabel = variant.label || variant.size || 'Standard';
+      } else {
+        throw new ApiError(400, `No active product variant available for product "${product.name}"`);
+      }
     }
 
     const qty = item.quantity && item.quantity > 0 ? item.quantity : 1;
@@ -175,13 +188,39 @@ export const createOrderService = async (orderPayload, reqUser = null) => {
     const itemSubtotal = unitPrice * qty;
     subtotal += itemSubtotal;
 
+    let itemColor = '';
+    if (item.color && typeof item.color === 'string' && item.color.trim()) {
+      const trimmed = item.color.trim();
+      if (product.colors && Array.isArray(product.colors) && product.colors.length > 0) {
+        const match = product.colors.find((c) => c && c.trim().toLowerCase() === trimmed.toLowerCase());
+        if (!match) {
+          throw new ApiError(400, `Invalid color "${trimmed}" for product "${product.name}"`);
+        }
+        itemColor = match.trim();
+      } else {
+        throw new ApiError(400, `Product "${product.name}" does not have color options`);
+      }
+    }
+
+    let itemImageUrl = '';
+    if (product.images && Array.isArray(product.images) && product.images.length > 0) {
+      if (itemColor && product.colors && Array.isArray(product.colors)) {
+        const colorIdx = product.colors.findIndex((c) => c && c.trim().toLowerCase() === itemColor.toLowerCase());
+        itemImageUrl = colorIdx !== -1 && product.images[colorIdx] ? product.images[colorIdx] : product.images[0];
+      } else {
+        itemImageUrl = product.images[0];
+      }
+    }
+
     processedItems.push({
       product,
       productId: product.id,
-      productVariantId: variant ? variant.id : null,
+      productVariantId: variant ? (variant.id || variant._id) : null,
       productName: product.name,
       selectedVariantLabel: selectedVariantLabel || 'Standard',
       size: selectedVariantLabel || 'Standard',
+      color: itemColor,
+      imageUrl: itemImageUrl,
       unitPrice,
       quantity: qty,
     });
@@ -241,6 +280,29 @@ export const createOrderService = async (orderPayload, reqUser = null) => {
 
     await clearUserCartService(user.id);
 
+    // Send CAPI Purchase event asynchronously (fire-and-forget, with orderNumber as eventId for deduplication)
+    sendMetaConversionEvent({
+      eventName: 'Purchase',
+      eventId: order.orderNumber,
+      userData: {
+        email: order.email,
+        phone: order.phone,
+        name: order.customerName,
+        userId: user.id ? user.id.toString() : undefined,
+      },
+      customData: {
+        currency: 'BDT',
+        value: order.total,
+        order_id: order.orderNumber,
+        content_ids: processedItems.map((i) => (i.productId ? i.productId.toString() : '')).filter(Boolean),
+        content_type: 'product',
+        num_items: processedItems.length,
+      },
+      eventSourceUrl: '/checkout',
+      clientUserAgent: reqMeta.clientUserAgent,
+      clientIpAddress: reqMeta.clientIpAddress,
+    }).catch(() => {});
+
     return {
       order: order.toJSON(),
       items: orderItems,
@@ -265,7 +327,7 @@ export const getOrderByNumberService = async (orderNumber) => {
   }
 
   const items = await OrderItem.find({ orderId: order.id })
-    .populate('productId', 'name slug code price defaultPrice images')
+    .populate('productId', 'name slug code price defaultPrice images colors')
     .populate('productVariantId', 'label');
 
   return {
@@ -388,7 +450,7 @@ export const getOrderByIdAdminService = async (orderId) => {
   }
 
   const items = await OrderItem.find({ orderId: order.id })
-    .populate('productId', 'name slug code price defaultPrice images')
+    .populate('productId', 'name slug code price defaultPrice images colors')
     .populate('productVariantId', 'label');
 
   return {

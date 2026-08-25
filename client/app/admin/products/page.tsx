@@ -39,6 +39,8 @@ import {
 import { useCategoriesQuery } from "@/hooks/useCategoryQueries";
 import { useUploadImageMutation } from "@/hooks/useUploadMutation";
 import { productSchema, variantSchema, ProductInput, VariantInput } from "@/lib/validations/product";
+import { ProductImageReorderGrid } from "@/components/admin/ProductImageReorderGrid";
+import { ImageFramingModal, ImageCropItem } from "@/components/admin/ImageFramingModal";
 
 const slugify = (text: string) => {
   return text
@@ -68,6 +70,19 @@ export default function AdminProductsPage() {
   const [editVariantConfigs, setEditVariantConfigs] = useState<Record<string, { price: string; discountPrice: string; quantity: number }>>({});
   const [createImages, setCreateImages] = useState<string[]>([]);
   const [editImages, setEditImages] = useState<string[]>([]);
+  const [createColors, setCreateColors] = useState<string[]>([]);
+  const [editColors, setEditColors] = useState<string[]>([]);
+
+  // Image Framing / Cropping Modal State
+  const [isCropModalOpen, setIsCropModalOpen] = useState(false);
+  const [cropItems, setCropItems] = useState<ImageCropItem[]>([]);
+  const [cropTargetFormType, setCropTargetFormType] = useState<"create" | "edit">("create");
+  const [cropTargetIndex, setCropTargetIndex] = useState<number | null>(null);
+
+  const isCreateModalOpenRef = useRef(isCreateModalOpen);
+  isCreateModalOpenRef.current = isCreateModalOpen;
+  const editingProductRef = useRef(editingProduct);
+  editingProductRef.current = editingProduct;
 
   const fileInputRefCreate = useRef<HTMLInputElement>(null);
   const fileInputRefEdit = useRef<HTMLInputElement>(null);
@@ -132,6 +147,7 @@ export default function AdminProductsPage() {
     setSelectedVariantIds([]);
     setCreateVariantConfigs({});
     setCreateImages([]);
+    setCreateColors([]);
     setIsCreateModalOpen(true);
   };
 
@@ -140,6 +156,8 @@ export default function AdminProductsPage() {
     const existingVariantIds = (prod.variants || []).map((v) => v.id);
     setSelectedVariantIds(existingVariantIds);
     setEditImages(prod.images || []);
+    const initialColors = (prod.images || []).map((_, i) => (prod.colors && prod.colors[i]) || "#808080");
+    setEditColors(initialColors);
 
     const configs: Record<string, { price: string; discountPrice: string; quantity: number }> = {};
     (prod.variants || []).forEach((v) => {
@@ -174,50 +192,160 @@ export default function AdminProductsPage() {
     });
   };
 
-  const handleImagesUpload = async (
+  const handleImagesUpload = (
     e: React.ChangeEvent<HTMLInputElement>,
     formType: "create" | "edit"
   ) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    const inputTarget = e.currentTarget;
-    const editingProductId = editingProduct?.id;
     const fileList = Array.from(files);
+    const items: ImageCropItem[] = fileList.map((file) => ({
+      file,
+      url: URL.createObjectURL(file),
+      name: file.name,
+    }));
+
+    setCropItems(items);
+    setCropTargetFormType(formType);
+    setCropTargetIndex(null);
+    setIsCropModalOpen(true);
+
+    e.currentTarget.value = "";
+  };
+
+  const handleReframeExisting = (index: number, formType: "create" | "edit") => {
+    const targetUrl = formType === "create" ? createImages[index] : editImages[index];
+    if (!targetUrl) return;
+
+    setCropItems([
+      {
+        url: targetUrl,
+        name: `reframed-image-${index + 1}.jpg`,
+      },
+    ]);
+    setCropTargetFormType(formType);
+    setCropTargetIndex(index);
+    setIsCropModalOpen(true);
+  };
+
+  const handleCropComplete = async (croppedFiles: File[]) => {
+    setIsCropModalOpen(false);
+
+    // Clean up object URLs
+    cropItems.forEach((item) => {
+      if (item.file && item.url.startsWith("blob:")) {
+        URL.revokeObjectURL(item.url);
+      }
+    });
+
+    if (!croppedFiles || croppedFiles.length === 0) return;
+
+    const editingProductId = editingProduct?.id;
+    const isSingleReframe = cropTargetIndex !== null;
 
     let successCount = 0;
-    for (const file of fileList) {
+    const loadingToastId = toast.loading(
+      isSingleReframe
+        ? "Uploading reframed image..."
+        : `Uploading ${croppedFiles.length} framed image(s)...`
+    );
+
+    for (let i = 0; i < croppedFiles.length; i++) {
+      const file = croppedFiles[i];
       try {
         const res = await uploadMutation.mutateAsync(file);
-        if (formType === "create" && !isCreateModalOpen) continue;
-        if (formType === "edit" && (!editingProduct || editingProduct.id !== editingProductId)) continue;
+        if (cropTargetFormType === "create" && !isCreateModalOpenRef.current) continue;
+        if (cropTargetFormType === "edit" && (!editingProductRef.current || editingProductRef.current.id !== editingProductId)) continue;
 
         const url = res.data.url;
-        if (formType === "create") {
-          setCreateImages((prev) => [...prev, url]);
+        if (isSingleReframe) {
+          // Replace in-place at cropTargetIndex
+          if (cropTargetFormType === "create") {
+            setCreateImages((prev) => {
+              const copy = [...prev];
+              copy[cropTargetIndex] = url;
+              return copy;
+            });
+          } else {
+            setEditImages((prev) => {
+              const copy = [...prev];
+              copy[cropTargetIndex] = url;
+              return copy;
+            });
+          }
         } else {
-          setEditImages((prev) => [...prev, url]);
+          // Append new images
+          if (cropTargetFormType === "create") {
+            setCreateImages((prev) => [...prev, url]);
+            setCreateColors((prev) => [...prev, "#808080"]);
+          } else {
+            setEditImages((prev) => [...prev, url]);
+            setEditColors((prev) => [...prev, "#808080"]);
+          }
         }
         successCount += 1;
-      } catch (err: any) {
-        if (formType === "create" && !isCreateModalOpen) continue;
-        if (formType === "edit" && (!editingProduct || editingProduct.id !== editingProductId)) continue;
-        toast.error(`Failed to upload ${file.name}: ${err.message || "Error"}`);
+      } catch (err: unknown) {
+        const errorMsg = (err as Error)?.message || "Upload error";
+        toast.error(`Failed to upload ${file.name || "image"}: ${errorMsg}`);
       }
     }
 
+    toast.dismiss(loadingToastId);
     if (successCount > 0) {
-      toast.success("Product image(s) uploaded successfully!");
+      toast.success(
+        isSingleReframe
+          ? "Image reframed and updated successfully!"
+          : `${successCount} product image(s) framed & uploaded!`
+      );
     }
-    inputTarget.value = "";
+  };
+
+  const handleCropCancel = () => {
+    setIsCropModalOpen(false);
+    cropItems.forEach((item) => {
+      if (item.file && item.url.startsWith("blob:")) {
+        URL.revokeObjectURL(item.url);
+      }
+    });
+    setCropItems([]);
+    setCropTargetIndex(null);
   };
 
   const handleRemoveImage = (index: number, formType: "create" | "edit") => {
     if (formType === "create") {
       setCreateImages((prev) => prev.filter((_, i) => i !== index));
+      setCreateColors((prev) => prev.filter((_, i) => i !== index));
     } else {
       setEditImages((prev) => prev.filter((_, i) => i !== index));
+      setEditColors((prev) => prev.filter((_, i) => i !== index));
     }
+  };
+
+  const handleCreateReorder = (newImages: string[], newColors: string[]) => {
+    setCreateImages(newImages);
+    setCreateColors(newColors);
+  };
+
+  const handleEditReorder = (newImages: string[], newColors: string[]) => {
+    setEditImages(newImages);
+    setEditColors(newColors);
+  };
+
+  const handleCreateColorChange = (index: number, newColor: string) => {
+    setCreateColors((prev) => {
+      const copy = createImages.map((_, i) => prev[i] || "#808080");
+      copy[index] = newColor;
+      return copy;
+    });
+  };
+
+  const handleEditColorChange = (index: number, newColor: string) => {
+    setEditColors((prev) => {
+      const copy = editImages.map((_, i) => prev[i] || "#808080");
+      copy[index] = newColor;
+      return copy;
+    });
   };
 
   const toggleCreateVariant = (variantId: string) => {
@@ -290,6 +418,7 @@ export default function AdminProductsPage() {
       isFeatured: data.isFeatured,
       isActive: data.isActive,
       images: createImages,
+      colors: createImages.map((_, i) => createColors[i] || "#808080"),
       variantIds: selectedVariantIds,
       variants: variantsPayload,
     };
@@ -302,6 +431,7 @@ export default function AdminProductsPage() {
         setSelectedVariantIds([]);
         setCreateVariantConfigs({});
         setCreateImages([]);
+        setCreateColors([]);
       },
       onError: (err) => {
         toast.error(err.message || "Failed to create product");
@@ -348,6 +478,7 @@ export default function AdminProductsPage() {
       isFeatured: data.isFeatured,
       isActive: data.isActive,
       images: editImages,
+      colors: editImages.map((_, i) => editColors[i] || "#808080"),
       variantIds: selectedVariantIds,
       variants: variantsPayload,
     };
@@ -359,6 +490,8 @@ export default function AdminProductsPage() {
         editForm.reset();
         setSelectedVariantIds([]);
         setEditVariantConfigs({});
+        setEditImages([]);
+        setEditColors([]);
       },
       onError: (err) => {
         toast.error(err.message || "Failed to update product");
@@ -879,31 +1012,14 @@ export default function AdminProductsPage() {
                     )}
                   </button>
 
-                  {createImages.length > 0 && (
-                    <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
-                      {createImages.map((imgUrl, idx) => (
-                        <div
-                          key={idx}
-                          className="relative w-full h-16 rounded-lg overflow-hidden border border-maroon-200 bg-off-white group"
-                        >
-                          <Image src={imgUrl} alt={`Product ${idx + 1}`} fill sizes="64px" className="object-cover" />
-                          {idx === 0 && (
-                            <span className="absolute bottom-0 inset-x-0 bg-emerald-600/90 text-white text-[9px] font-bold text-center py-0.5 uppercase tracking-wider">
-                              Cover
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveImage(idx, "create")}
-                            className="absolute top-1 right-1 p-1 bg-red-600/90 hover:bg-red-700 text-white rounded-full transition-all cursor-pointer opacity-0 group-hover:opacity-100 shadow-xs"
-                            title="Remove Image"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  <ProductImageReorderGrid
+                    images={createImages}
+                    colors={createColors}
+                    onReorder={handleCreateReorder}
+                    onRemove={(idx) => handleRemoveImage(idx, "create")}
+                    onColorChange={handleCreateColorChange}
+                    onReframe={(idx) => handleReframeExisting(idx, "create")}
+                  />
                 </div>
               </div>
 
@@ -1232,31 +1348,14 @@ export default function AdminProductsPage() {
                     )}
                   </button>
 
-                  {editImages.length > 0 && (
-                    <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
-                      {editImages.map((imgUrl, idx) => (
-                        <div
-                          key={idx}
-                          className="relative w-full h-16 rounded-lg overflow-hidden border border-maroon-200 bg-off-white group"
-                        >
-                          <Image src={imgUrl} alt={`Product ${idx + 1}`} fill sizes="64px" className="object-cover" />
-                          {idx === 0 && (
-                            <span className="absolute bottom-0 inset-x-0 bg-emerald-600/90 text-white text-[9px] font-bold text-center py-0.5 uppercase tracking-wider">
-                              Cover
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveImage(idx, "edit")}
-                            className="absolute top-1 right-1 p-1 bg-red-600/90 hover:bg-red-700 text-white rounded-full transition-all cursor-pointer opacity-0 group-hover:opacity-100 shadow-xs"
-                            title="Remove Image"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  <ProductImageReorderGrid
+                    images={editImages}
+                    colors={editColors}
+                    onReorder={handleEditReorder}
+                    onRemove={(idx) => handleRemoveImage(idx, "edit")}
+                    onColorChange={handleEditColorChange}
+                    onReframe={(idx) => handleReframeExisting(idx, "edit")}
+                  />
                 </div>
               </div>
 
@@ -1756,6 +1855,16 @@ export default function AdminProductsPage() {
           </div>
         </div>
       )}
+
+      <ImageFramingModal
+        isOpen={isCropModalOpen}
+        items={cropItems}
+        onComplete={handleCropComplete}
+        onCancel={handleCropCancel}
+        defaultAspect={4 / 5}
+        targetWidth={1122}
+        targetHeight={1402}
+      />
     </div>
   );
 }

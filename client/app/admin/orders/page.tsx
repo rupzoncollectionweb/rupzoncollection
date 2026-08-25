@@ -725,9 +725,22 @@ export default function AdminOrdersPage() {
                                 </div>
                               </td>
                             <td className="py-3 px-4">
-                              <span className="text-[11px] font-semibold bg-off-white text-maroon-800 border border-maroon-200 px-2 py-0.5 rounded">
-                                {item.size || item.selectedVariantLabel || "Standard"}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] font-semibold bg-off-white text-maroon-800 border border-maroon-200 px-2 py-0.5 rounded">
+                                  {item.size || item.selectedVariantLabel || "Standard"}
+                                </span>
+                                {item.color && (
+                                  <span
+                                    className="inline-flex items-center text-[11px] font-bold text-maroon-800 bg-off-white border border-maroon-200 p-0.5 rounded shadow-2xs"
+                                    title={`Color: ${item.color}`}
+                                  >
+                                    <span
+                                      className="w-3.5 h-3.5 rounded-xs border border-black/20 shrink-0"
+                                      style={{ backgroundColor: item.color }}
+                                    />
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="py-3 px-4 text-center font-mono text-maroon-800">
                               ৳{item.unitPrice.toLocaleString()}

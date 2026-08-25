@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, use, useEffect } from "react";
+import { useState, use, useEffect, useMemo } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -33,6 +33,18 @@ import { ProductTabsSection } from "@/components/ProductTabsSection";
 import { RelatedProductsSection } from "@/components/RelatedProductsSection";
 import { ProductImageGallery } from "@/components/ProductImageGallery";
 import { useLanguage } from "@/lib/i18n/LanguageContext";
+import {
+  trackViewContent,
+  trackAddToCart,
+  trackAddToWishlist,
+  trackContact,
+} from "@/lib/meta-pixel";
+import {
+  trackGaViewItem,
+  trackGaAddToCart,
+  trackGaAddToWishlist,
+  trackGaGenerateLead,
+} from "@/lib/gtag";
 
 interface ProductDetailsPageProps {
   params: Promise<{ id: string }>;
@@ -48,6 +60,7 @@ export default function ProductDetailsPage({ params }: ProductDetailsPageProps) 
   const [quantity, setQuantity] = useState<number>(1);
   const [selectedVariant, setSelectedVariant] = useState<ProductVariant | null>(null);
   const [selectedImageIndex, setSelectedImageIndex] = useState<number>(0);
+  const [selectedColor, setSelectedColor] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
 
   const handleCopyCode = async () => {
@@ -68,10 +81,53 @@ export default function ProductDetailsPage({ params }: ProductDetailsPageProps) 
   const { data: response, isLoading, error } = useProductDetailsQuery(id);
   const product = response?.data;
 
-  // Set default selected variant when product data loads
+  // Extract unique available colors from product colors array
+  const availableColors = useMemo(() => {
+    if (!product?.colors || !Array.isArray(product.colors)) return [];
+    const set = new Set<string>();
+    product.colors.forEach((c) => {
+      if (c && typeof c === "string" && c.trim()) {
+        set.add(c.trim());
+      }
+    });
+    return Array.from(set);
+  }, [product?.colors]);
+
+  // Set default selected variant and color when product data loads
   useEffect(() => {
-    if (product && product.variants && product.variants.length > 0) {
-      setSelectedVariant(product.variants[0]);
+    if (product) {
+      if (product.variants && product.variants.length > 0) {
+        setSelectedVariant(product.variants[0]);
+      }
+      if (product.colors && product.colors.length > 0 && product.colors[0]) {
+        setSelectedColor(product.colors[0]);
+      }
+    }
+  }, [product]);
+
+  // Track ViewContent event on product load
+  useEffect(() => {
+    if (product) {
+      const categoryName =
+        product.categoryId && typeof product.categoryId === "object"
+          ? (product.categoryId as { name?: string }).name
+          : undefined;
+      const baseRegular = product.price !== undefined && product.price !== null ? product.price : (product.defaultPrice || 0);
+      const baseDiscount = product.discountPrice ?? product.defaultDiscountPrice ?? null;
+      const effective = getProductEffectivePrice(baseRegular, baseDiscount);
+
+      trackViewContent({
+        id: product.id,
+        name: product.name,
+        price: effective,
+        category: categoryName,
+      });
+      trackGaViewItem({
+        id: product.id,
+        name: product.name,
+        price: effective,
+        category: categoryName,
+      });
     }
   }, [product]);
 
@@ -119,12 +175,14 @@ export default function ProductDetailsPage({ params }: ProductDetailsPageProps) 
 
   const stockQuantity = selectedVariant ? (selectedVariant.quantity ?? 0) : (product.quantity ?? 0);
   const isOutOfStock = stockQuantity <= 0;
-  const wishlisted = isInWishlist(product.id);
 
   const images = product.images || [];
   const currentImage = images.length > 0 ? images[selectedImageIndex] || images[0] : null;
+  const activeColor = selectedColor || (product.colors && product.colors[selectedImageIndex]) || (product.colors && product.colors[0]) || undefined;
+  const targetWishlistId = selectedVariant?.id || product.id;
+  const wishlisted = isInWishlist(targetWishlistId, activeColor);
 
-  const handleAddToCart = () => {
+  const handleAddToCart = async () => {
     if (isOutOfStock) {
       toast.error(t.productDetails.outOfStockMsg);
       return;
@@ -132,66 +190,119 @@ export default function ProductDetailsPage({ params }: ProductDetailsPageProps) 
 
     const selectedLabel = selectedVariant?.label || selectedVariant?.size || t.common.standard;
 
-    addToCart(
-      {
-        productVariantId: selectedVariant?.id,
+    try {
+      await addToCart(
+        {
+          productVariantId: selectedVariant?.id,
+          productId: product.id,
+          name: product.name,
+          slug: product.slug,
+          size: selectedLabel,
+          color: activeColor,
+          price: currentEffectivePrice,
+          imageUrl: currentImage || undefined,
+        },
+        quantity
+      );
+      trackAddToCart({
         productId: product.id,
         name: product.name,
-        slug: product.slug,
-        size: selectedLabel,
         price: currentEffectivePrice,
-        imageUrl: currentImage || undefined,
-      },
-      quantity
-    );
-    toast.success(`${quantity} x "${product.name}" (${selectedLabel}) ${t.productDetails.addedToCart}`);
+        quantity,
+      });
+      trackGaAddToCart({
+        productId: product.id,
+        name: product.name,
+        price: currentEffectivePrice,
+        quantity,
+        variant: selectedLabel,
+      });
+      const colorSuffix = activeColor ? ` • ${activeColor}` : "";
+      toast.success(`${quantity} x "${product.name}" (${selectedLabel}${colorSuffix}) ${t.productDetails.addedToCart}`);
+    } catch (err: unknown) {
+      const errorMsg = (err as Error)?.message || t.common?.error || "Failed to add item to cart";
+      toast.error(errorMsg);
+    }
   };
 
   const handleToggleWishlist = () => {
+    const selectedLabel = selectedVariant?.label || selectedVariant?.size || t.common.standard;
+    const colorSuffix = activeColor ? ` • ${activeColor}` : "";
+
     if (wishlisted) {
-      removeFromWishlist(product.id);
-      toast.success(`"${product.name}" ${t.home.removeFromWishlist}`);
+      removeFromWishlist(targetWishlistId, activeColor);
+      toast.success(`"${product.name}" (${selectedLabel}${colorSuffix}) ${t.home.removeFromWishlist}`);
     } else {
-      const selectedLabel = selectedVariant?.label || selectedVariant?.size || t.common.standard;
       addToWishlist({
         productVariantId: selectedVariant?.id,
         productId: product.id,
         name: product.name,
         slug: product.slug,
         size: selectedLabel,
+        color: activeColor,
         price: currentEffectivePrice,
-        imageUrl: product.images?.[0],
+        imageUrl: currentImage || product.images?.[0],
       });
-      toast.success(`"${product.name}" ${t.home.addToWishlist}`);
+      trackAddToWishlist({
+        productId: product.id,
+        name: product.name,
+        price: currentEffectivePrice,
+      });
+      trackGaAddToWishlist({
+        productId: product.id,
+        name: product.name,
+        price: currentEffectivePrice,
+      });
+      toast.success(`"${product.name}" (${selectedLabel}${colorSuffix}) ${t.home.addToWishlist}`);
     }
   };
 
-  const handleOrderNow = () => {
+  const handleOrderNow = async () => {
     if (isOutOfStock) {
       toast.error(t.productDetails.outOfStockMsg);
       return;
     }
 
     const selectedLabel = selectedVariant?.label || selectedVariant?.size || t.common.standard;
+    const activeColor = selectedColor || (product.colors && product.colors[selectedImageIndex]) || (product.colors && product.colors[0]) || undefined;
 
-    addToCart(
-      {
-        productVariantId: selectedVariant?.id,
+    try {
+      await addToCart(
+        {
+          productVariantId: selectedVariant?.id,
+          productId: product.id,
+          name: product.name,
+          slug: product.slug,
+          size: selectedLabel,
+          color: activeColor,
+          price: currentEffectivePrice,
+          imageUrl: currentImage || undefined,
+        },
+        quantity
+      );
+      trackAddToCart({
         productId: product.id,
         name: product.name,
-        slug: product.slug,
-        size: selectedLabel,
         price: currentEffectivePrice,
-        imageUrl: currentImage || undefined,
-      },
-      quantity
-    );
-    router.push("/checkout");
+        quantity,
+      });
+      trackGaAddToCart({
+        productId: product.id,
+        name: product.name,
+        price: currentEffectivePrice,
+        quantity,
+        variant: selectedLabel,
+      });
+      router.push("/checkout");
+    } catch (err: unknown) {
+      const errorMsg = (err as Error)?.message || t.common?.error || "Failed to add item to cart";
+      toast.error(errorMsg);
+    }
   };
 
   return (
     <div className="min-h-screen bg-off-white text-text-main flex flex-col font-sans">
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 w-full flex-1">
+      <main className="w-full max-w-[1720px] mx-auto px-4 sm:px-8 lg:px-12 py-6 flex-1">
         <div className="mb-4">
           <Link
             href="/"
@@ -206,22 +317,31 @@ export default function ProductDetailsPage({ params }: ProductDetailsPageProps) 
           <div className="lg:col-span-5">
             <ProductImageGallery
               images={images}
+              colors={product.colors}
+              selectedColor={selectedColor}
               productName={product.name}
               isOnSale={isOnSale}
               discountPercent={discountPercent}
               offLabel={t.common.off || "OFF"}
               hoverToZoomLabel={t.productDetails.hoverToZoom}
               selectedImageIndex={selectedImageIndex}
-              onSelectImageIndex={setSelectedImageIndex}
+              onSelectImageIndex={(idx) => {
+                setSelectedImageIndex(idx);
+                if (product.colors && product.colors[idx] && product.colors[idx].trim()) {
+                  setSelectedColor(product.colors[idx].trim());
+                } else {
+                  setSelectedColor(null);
+                }
+              }}
             />
           </div>
 
-          <div className="lg:col-span-4 flex flex-col justify-between space-y-5">
+          <div className="lg:col-span-4 flex flex-col space-y-5">
             <div className="space-y-4">
-              <div>
+              <div className="pb-3 border-b border-maroon-100/70">
                 {product.categoryId && typeof product.categoryId === "object" && product.categoryId.name && (
-                  <div className="mb-1">
-                    <span className="inline-block bg-maroon-100/70 border border-maroon-200/80 text-maroon-900 text-[9px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded">
+                  <div className="mb-1.5">
+                    <span className="inline-block bg-maroon-100/70 border border-maroon-200/80 text-maroon-900 text-[9px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded">
                       {product.categoryId.name}
                     </span>
                   </div>
@@ -231,28 +351,56 @@ export default function ProductDetailsPage({ params }: ProductDetailsPageProps) 
                   {product.name}
                 </h1>
 
-                {whatsappChannel && (() => {
-                  const rawNum = whatsappChannel.phoneNumber.replace(/\D/g, "");
-                  const formattedNum = rawNum.startsWith("88") ? rawNum : `88${rawNum}`;
-                  const waUrl = `https://wa.me/${formattedNum}?text=${encodeURIComponent(`Hi, I would like to ask details about ${product.name}`)}`;
-
-                  return (
-                    <div className="mt-2 flex items-center space-x-2 text-xs">
-                      <a
-                        href={waUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center space-x-1 text-emerald-700 hover:text-emerald-900 font-semibold underline cursor-pointer"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>{t.productDetails.askForDetails}</span>
-                      </a>
+                <div className="mt-2.5 space-y-1.5">
+                  {product.code && (
+                    <div>
+                      <div className="inline-flex items-center space-x-1 px-2 py-0.5 bg-off-white border border-maroon-200/80 rounded font-mono text-[10px] font-bold text-maroon-700">
+                        <span className="text-[9px] text-maroon-500 font-sans uppercase tracking-wider font-semibold">{t.common.code}:</span>
+                        <span>{product.code}</span>
+                        <button
+                          type="button"
+                          onClick={handleCopyCode}
+                          className="p-0.5 hover:bg-maroon-100 text-maroon-600 hover:text-maroon-900 rounded transition-colors cursor-pointer ml-1"
+                          title={t.productDetails?.copyProductCode || "Copy product code"}
+                          aria-label={t.productDetails?.copyProductCode || "Copy product code"}
+                        >
+                          {copiedCode ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
                     </div>
-                  );
-                })()}
+                  )}
+
+                  {whatsappChannel && (() => {
+                    const rawNum = whatsappChannel.phoneNumber.replace(/\D/g, "");
+                    const formattedNum = rawNum.startsWith("88") ? rawNum : `88${rawNum}`;
+                    const waUrl = `https://wa.me/${formattedNum}?text=${encodeURIComponent(`Hi, I would like to ask details about ${product.name}`)}`;
+
+                    return (
+                      <div>
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            trackContact("whatsapp");
+                            trackGaGenerateLead("whatsapp_inquiry");
+                          }}
+                          className="inline-flex items-center space-x-1.5 text-emerald-700 hover:text-emerald-900 font-semibold underline cursor-pointer text-xs"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>{t.productDetails.askForDetails}</span>
+                        </a>
+                      </div>
+                    );
+                  })()}
+                </div>
               </div>
 
-              <div className="pt-3 border-t border-maroon-100 flex items-center justify-between">
+              <div className="py-2.5 border-b border-maroon-100/70 flex items-center justify-between">
                 <div>
                   <span className="text-xs font-semibold uppercase tracking-wider text-maroon-500 block mb-0.5">
                     {t.common.price}
@@ -289,11 +437,11 @@ export default function ProductDetailsPage({ params }: ProductDetailsPageProps) 
               </div>
 
               {product.variants && product.variants.length > 0 && (
-                <div className="pt-1">
-                  <label className="block text-xs font-bold text-maroon-900 mb-1.5">
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-maroon-900">
                     {t.productDetails.selectAgeRange}
                   </label>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-2">
                     {product.variants.map((variant) => {
                       const isSelected = selectedVariant?.id === variant.id;
                       const label = variant.label || variant.size || t.common.standard;
@@ -307,12 +455,12 @@ export default function ProductDetailsPage({ params }: ProductDetailsPageProps) 
                             setSelectedVariant(variant);
                             setQuantity(1);
                           }}
-                          className={`px-3 py-1.5 rounded-md border text-xs font-semibold transition-all cursor-pointer flex items-center space-x-1.5 ${
+                          className={`px-3.5 py-2 rounded-lg border text-xs font-semibold transition-all cursor-pointer flex items-center space-x-1.5 ${
                             isVOutOfStock
                               ? "bg-stone-100 text-stone-400 border-stone-200 line-through opacity-70 cursor-not-allowed"
                               : isSelected
                               ? "bg-maroon-900 text-cream border-maroon-900 shadow-xs ring-1 ring-maroon-700"
-                              : "bg-white text-maroon-800 border-maroon-200 hover:bg-maroon-50"
+                              : "bg-white text-maroon-800 border-maroon-200 hover:bg-maroon-50 hover:border-maroon-300"
                           }`}
                         >
                           <span>{label}</span>
@@ -328,25 +476,80 @@ export default function ProductDetailsPage({ params }: ProductDetailsPageProps) 
                 </div>
               )}
 
-              <div className="pt-1">
-                <label className="block text-xs font-bold text-maroon-900 mb-1.5">
+              {availableColors.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-bold text-maroon-900">
+                      {t.productDetails?.selectColor || "Select Color"}
+                    </label>
+                    {selectedColor && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedColor(null)}
+                        className="text-[11px] text-maroon-700 hover:text-maroon-900 underline cursor-pointer font-medium"
+                      >
+                        {t.productDetails?.allColors || "Show All"}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {availableColors.map((color) => {
+                      const isSelected = selectedColor?.toLowerCase() === color.toLowerCase();
+                      return (
+                        <button
+                          key={color}
+                          type="button"
+                          title={`Color: ${color}`}
+                          aria-pressed={isSelected}
+                          onClick={() => {
+                            if (isSelected) {
+                              setSelectedColor(null);
+                            } else {
+                              setSelectedColor(color);
+                              const firstIdx = (product.colors || []).findIndex(
+                                (c) => c && c.toLowerCase() === color.toLowerCase()
+                              );
+                              if (firstIdx !== -1) {
+                                setSelectedImageIndex(firstIdx);
+                              }
+                            }
+                          }}
+                          className={`relative w-9 h-9 rounded-lg transition-all cursor-pointer flex items-center justify-center shadow-xs ${
+                            isSelected
+                              ? "ring-2 ring-maroon-900 ring-offset-2 scale-105 shadow-md"
+                              : "border border-black/15 hover:scale-105 hover:shadow-sm"
+                          }`}
+                          style={{ backgroundColor: color }}
+                        >
+                          {isSelected && (
+                            <Check className="w-4 h-4 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-maroon-900">
                   {t.productDetails.selectQuantity}
                 </label>
-                <div className="inline-flex items-center border border-maroon-200 rounded-md bg-off-white overflow-hidden shadow-xs">
+                <div className="inline-flex items-center border border-maroon-200 rounded-lg bg-off-white overflow-hidden shadow-xs h-10">
                   <button
                     onClick={() => setQuantity((q) => Math.max(1, q - 1))}
                     disabled={isOutOfStock}
-                    className="p-2 hover:bg-maroon-100 text-maroon-800 transition-colors cursor-pointer disabled:opacity-40"
+                    className="px-3 h-full hover:bg-maroon-100 text-maroon-800 transition-colors cursor-pointer disabled:opacity-40 flex items-center justify-center"
                   >
                     <Minus className="w-3.5 h-3.5" />
                   </button>
-                  <span className="w-10 text-center font-bold font-mono text-xs text-maroon-900">
+                  <span className="w-12 text-center font-bold font-mono text-sm text-maroon-900">
                     {quantity}
                   </span>
                   <button
                     onClick={() => setQuantity((q) => q + 1)}
                     disabled={isOutOfStock || quantity >= stockQuantity}
-                    className="p-2 hover:bg-maroon-100 text-maroon-800 transition-colors cursor-pointer disabled:opacity-40"
+                    className="px-3 h-full hover:bg-maroon-100 text-maroon-800 transition-colors cursor-pointer disabled:opacity-40 flex items-center justify-center"
                   >
                     <Plus className="w-3.5 h-3.5" />
                   </button>
@@ -354,26 +557,26 @@ export default function ProductDetailsPage({ params }: ProductDetailsPageProps) 
               </div>
             </div>
 
-            <div className="space-y-2.5 pt-3 border-t border-maroon-100">
-              <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-3 pt-4 border-t border-maroon-100/80">
+              <div className="grid grid-cols-2 gap-3">
                 <button
                   onClick={handleAddToCart}
                   disabled={isOutOfStock}
-                  className="py-2.5 px-3 bg-maroon-800 hover:bg-maroon-700 active:scale-[0.98] text-white font-semibold text-xs rounded-md transition-all flex items-center justify-center space-x-1.5 shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="py-3 px-4 bg-maroon-800 hover:bg-maroon-700 active:scale-[0.98] text-white font-semibold text-xs rounded-xl transition-all flex items-center justify-center space-x-2 shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  <ShoppingCart className="w-3.5 h-3.5 text-cream" />
+                  <ShoppingCart className="w-4 h-4 text-cream" />
                   <span>{t.productDetails.addToCart}</span>
                 </button>
 
                 <button
                   onClick={handleToggleWishlist}
-                  className={`py-2.5 px-3 border font-semibold text-xs rounded-md transition-all flex items-center justify-center space-x-1.5 shadow-xs cursor-pointer ${
+                  className={`py-3 px-4 border font-semibold text-xs rounded-xl transition-all flex items-center justify-center space-x-2 shadow-xs cursor-pointer ${
                     wishlisted
                       ? "bg-maroon-900 text-cream border-maroon-800"
                       : "bg-white text-maroon-800 border-maroon-200 hover:bg-maroon-50"
                   }`}
                 >
-                  <Heart className={`w-3.5 h-3.5 ${wishlisted ? "fill-cream" : ""}`} />
+                  <Heart className={`w-4 h-4 ${wishlisted ? "fill-cream" : ""}`} />
                   <span>{wishlisted ? t.productDetails.wishlisted : t.productDetails.wishlist}</span>
                 </button>
               </div>
@@ -381,34 +584,15 @@ export default function ProductDetailsPage({ params }: ProductDetailsPageProps) 
               <button
                 onClick={handleOrderNow}
                 disabled={isOutOfStock}
-                className="w-full py-3 px-4 bg-maroon-900 hover:bg-maroon-800 active:scale-[0.98] text-white font-semibold text-xs rounded-md transition-all flex items-center justify-center space-x-1.5 shadow-md cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full py-3.5 px-4 bg-maroon-900 hover:bg-maroon-800 active:scale-[0.98] text-white font-bold text-xs sm:text-sm rounded-xl transition-all flex items-center justify-center space-x-2 shadow-md cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <ShoppingBag className="w-3.5 h-3.5 text-cream" />
+                <ShoppingBag className="w-4 h-4 text-cream" />
                 <span>{t.productDetails.orderNow}</span>
               </button>
             </div>
           </div>
 
           <div className="lg:col-span-3 space-y-2.5">
-            {product.code && (
-              <div className="inline-flex items-center space-x-1 px-2 py-0.5 bg-off-white border border-maroon-200/80 rounded font-mono text-[10px] font-bold text-maroon-700">
-                <span className="text-[9px] text-maroon-500 font-sans uppercase tracking-wider font-semibold">{t.common.code}:</span>
-                <span>{product.code}</span>
-                <button
-                  type="button"
-                  onClick={handleCopyCode}
-                  className="p-0.5 hover:bg-maroon-100 text-maroon-600 hover:text-maroon-900 rounded transition-colors cursor-pointer ml-1"
-                  title={t.productDetails?.copyProductCode || "Copy product code"}
-                  aria-label={t.productDetails?.copyProductCode || "Copy product code"}
-                >
-                  {copiedCode ? (
-                    <Check className="w-3 h-3 text-emerald-600" />
-                  ) : (
-                    <Copy className="w-3 h-3" />
-                  )}
-                </button>
-              </div>
-            )}
             <ProductSidebarBoxes productId={product.id} />
           </div>
         </div>

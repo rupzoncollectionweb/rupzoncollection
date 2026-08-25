@@ -2,14 +2,22 @@ import { z } from 'zod';
 
 const objectIdString = z
   .string()
+  .trim()
   .min(1, 'Identifier is required')
   .regex(/^[0-9a-fA-F]{24}$/, 'Invalid MongoDB ObjectId');
 
 export const getProductsSchema = z.object({
   query: z.object({
     categoryId: objectIdString.optional(),
+    variantId: objectIdString.optional(),
     isFeatured: z.enum(['true', 'false']).optional(),
     isActive: z.enum(['true', 'false']).optional(),
+    search: z.string().trim().optional(),
+    sortBy: z.enum(['newest', 'oldest', 'price_asc', 'price_desc', 'name_asc', 'name_desc']).optional(),
+    minPrice: z.preprocess((val) => (val === '' ? undefined : val), z.coerce.number().min(0, 'Min price cannot be negative').finite()).optional(),
+    maxPrice: z.preprocess((val) => (val === '' ? undefined : val), z.coerce.number().min(0, 'Max price cannot be negative').finite()).optional(),
+    page: z.preprocess((val) => (val === '' ? undefined : val), z.coerce.number().int().min(1, 'Page must be at least 1')).optional(),
+    limit: z.preprocess((val) => (val === '' ? undefined : val), z.coerce.number().int().min(1).max(100, 'Limit cannot exceed 100')).optional(),
   }),
 });
 
@@ -88,12 +96,16 @@ export const createProductSchema = z.object({
       isFeatured: z.boolean().optional(),
       isActive: z.boolean().optional(),
       images: z.array(cloudinaryImageUrl).optional(),
+      colors: z.array(z.string().trim()).optional(),
       variantIds: z.array(objectIdString).optional(),
       variants: z.array(variantInputSchema).optional(),
       seo: productSeoSchema.optional(),
     })
     .refine(
       (data) => {
+        if (Array.isArray(data.images) && Array.isArray(data.colors)) {
+          if (data.colors.length > 0 && data.colors.length !== data.images.length) return false;
+        }
         if (data.discountPrice !== undefined && data.discountPrice !== null && data.discountPrice > 0) {
           if (data.discountPrice >= data.price) return false;
         }
@@ -108,7 +120,7 @@ export const createProductSchema = z.object({
         return true;
       },
       {
-        message: 'Discount price must be less than regular price',
+        message: 'Discount price must be less than regular price and colors must match number of images',
         path: ['discountPrice'],
       }
     ),
@@ -130,12 +142,16 @@ export const updateProductSchema = z.object({
       isFeatured: z.boolean().optional(),
       isActive: z.boolean().optional(),
       images: z.array(cloudinaryImageUrl).optional(),
+      colors: z.array(z.string().trim()).optional(),
       variantIds: z.array(objectIdString).optional(),
       variants: z.array(variantInputSchema).optional(),
       seo: productSeoSchema.optional(),
     })
     .refine(
       (data) => {
+        if (Array.isArray(data.images) && Array.isArray(data.colors)) {
+          if (data.colors.length > 0 && data.colors.length !== data.images.length) return false;
+        }
         if (
           data.discountPrice !== undefined &&
           data.discountPrice !== null &&
@@ -155,7 +171,7 @@ export const updateProductSchema = z.object({
         return true;
       },
       {
-        message: 'Discount price must be less than regular price',
+        message: 'Discount price must be less than regular price and colors must match number of images',
         path: ['discountPrice'],
       }
     ),

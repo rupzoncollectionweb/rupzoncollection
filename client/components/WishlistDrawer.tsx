@@ -91,19 +91,20 @@ export function WishlistDrawer({ isOpen, onClose }: WishlistDrawerProps) {
     router.push("/");
   };
 
-  const handleRemoveItem = async (itemKey: string) => {
-    if (pendingIds.has(itemKey)) return;
+  const handleRemoveItem = async (itemKey: string, color?: string) => {
+    const opKey = `${itemKey}_${color || "none"}`;
+    if (pendingIds.has(opKey)) return;
 
-    setPendingIds((prev) => new Set(prev).add(itemKey));
+    setPendingIds((prev) => new Set(prev).add(opKey));
     try {
-      await removeFromWishlist(itemKey);
+      await removeFromWishlist(itemKey, color);
       toast.success("Removed from wishlist");
     } catch {
       toast.error("Failed to remove item");
     } finally {
       setPendingIds((prev) => {
         const next = new Set(prev);
-        next.delete(itemKey);
+        next.delete(opKey);
         return next;
       });
     }
@@ -111,44 +112,59 @@ export function WishlistDrawer({ isOpen, onClose }: WishlistDrawerProps) {
 
   const handleAddToCart = async (item: any) => {
     const itemKey = item.productVariantId || item.productId;
-    if (pendingIds.has(itemKey)) return;
+    const opKey = `${itemKey}_${item.color || "none"}`;
+    if (pendingIds.has(opKey)) return;
 
-    setPendingIds((prev) => new Set(prev).add(itemKey));
+    setPendingIds((prev) => new Set(prev).add(opKey));
     try {
-      await addItem({
-        productId: item.productId,
-        productVariantId: item.productVariantId,
-        name: item.name,
-        slug: item.slug,
-        size: item.size || "Standard",
-        price: item.price,
-        imageUrl: item.imageUrl,
-      }, 1);
+      await addItem(
+        {
+          productId: item.productId,
+          productVariantId: item.productVariantId,
+          name: item.name,
+          slug: item.slug,
+          size: item.size || "Standard",
+          color: item.color,
+          price: item.price,
+          imageUrl: item.imageUrl,
+        },
+        1
+      );
       toast.success(t.wishlist?.addedToCartToast || "Added to cart!");
-    } catch {
-      toast.error("Failed to add to cart");
+    } catch (err: unknown) {
+      const msg = (err as Error)?.message || "Failed to add to cart";
+      toast.error(msg);
     } finally {
       setPendingIds((prev) => {
         const next = new Set(prev);
-        next.delete(itemKey);
+        next.delete(opKey);
         return next;
       });
     }
   };
 
   const handleMoveAllToCart = async () => {
-    for (const item of items) {
-      await addItem({
-        productId: item.productId,
-        productVariantId: item.productVariantId,
-        name: item.name,
-        slug: item.slug,
-        size: item.size || "Standard",
-        price: item.price,
-        imageUrl: item.imageUrl,
-      }, 1);
+    try {
+      for (const item of items) {
+        await addItem(
+          {
+            productId: item.productId,
+            productVariantId: item.productVariantId,
+            name: item.name,
+            slug: item.slug,
+            size: item.size || "Standard",
+            color: item.color,
+            price: item.price,
+            imageUrl: item.imageUrl,
+          },
+          1
+        );
+      }
+      toast.success(t.wishlist?.allMovedToast || "All items moved to cart!");
+    } catch (err: unknown) {
+      const msg = (err as Error)?.message || "Failed to move items to cart";
+      toast.error(msg);
     }
-    toast.success(t.wishlist?.allMovedToast || "All items moved to cart!");
   };
 
   return (
@@ -207,13 +223,15 @@ export function WishlistDrawer({ isOpen, onClose }: WishlistDrawerProps) {
             </div>
           ) : (
             <div className="space-y-3">
-              {items.map((item) => {
+              {items.map((item, idx) => {
                 const itemKey = item.productVariantId || item.productId;
-                const isPending = pendingIds.has(itemKey);
+                const rowKey = `${itemKey}_${item.size || "std"}_${item.color || "std"}_${idx}`;
+                const opKey = `${itemKey}_${item.color || "none"}`;
+                const isPending = pendingIds.has(opKey);
 
                 return (
                   <div
-                    key={itemKey}
+                    key={rowKey}
                     className={`flex items-center justify-between p-3.5 bg-off-white rounded-xl border border-maroon-100 shadow-xs space-x-3 transition-opacity ${
                       isPending ? "opacity-60" : "opacity-100"
                     }`}
@@ -235,10 +253,21 @@ export function WishlistDrawer({ isOpen, onClose }: WishlistDrawerProps) {
                         {item.name}
                       </Link>
 
-                      <div className="flex items-center space-x-2">
+                      <div className="flex items-center space-x-2 flex-wrap gap-y-1">
                         {item.size && (
                           <span className="text-[10px] font-bold font-mono text-maroon-800 bg-white border border-maroon-200 px-1.5 py-0.2 rounded-sm shrink-0">
                             {item.size}
+                          </span>
+                        )}
+                        {item.color && (
+                          <span
+                            className="inline-flex items-center text-[10px] font-bold text-maroon-800 bg-white border border-maroon-200 p-0.5 rounded shrink-0 shadow-2xs"
+                            title={`Color: ${item.color}`}
+                          >
+                            <span
+                              className="w-3.5 h-3.5 rounded-xs border border-black/20 shrink-0"
+                              style={{ backgroundColor: item.color }}
+                            />
                           </span>
                         )}
                         <span className="text-xs font-mono text-maroon-700 font-bold">
@@ -261,9 +290,9 @@ export function WishlistDrawer({ isOpen, onClose }: WishlistDrawerProps) {
                       <button
                         type="button"
                         disabled={isPending}
-                        onClick={() => handleRemoveItem(itemKey)}
+                        onClick={() => handleRemoveItem(itemKey, item.color)}
                         className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer disabled:opacity-40"
-                        title={t.home?.removeFromWishlist || "Remove from Wishlist"}
+                        title="Remove"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>

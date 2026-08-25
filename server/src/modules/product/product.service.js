@@ -5,6 +5,45 @@ import { CartItem } from '../cart/cart.model.js';
 import { WishlistItem } from '../wishlist/wishlist.model.js';
 import ApiError from '../../utils/ApiError.js';
 
+let cachedPriceBounds = null;
+let cachedPriceBoundsExpiry = 0;
+
+export const invalidatePriceBoundsCache = () => {
+  cachedPriceBounds = null;
+  cachedPriceBoundsExpiry = 0;
+};
+
+const getCachedPriceBounds = async () => {
+  const now = Date.now();
+  if (cachedPriceBounds && now < cachedPriceBoundsExpiry) {
+    return cachedPriceBounds;
+  }
+  const priceBoundsAgg = await Product.aggregate([
+    { $match: { isActive: { $ne: false } } },
+    {
+      $project: {
+        effectivePrice: {
+          $cond: {
+            if: { $and: [{ $ne: ['$discountPrice', null] }, { $gt: ['$discountPrice', 0] }] },
+            then: '$discountPrice',
+            else: '$price',
+          },
+        },
+      },
+    },
+    {
+      $group: {
+        _id: null,
+        minPrice: { $min: '$effectivePrice' },
+        maxPrice: { $max: '$effectivePrice' },
+      },
+    },
+  ]);
+  cachedPriceBounds = priceBoundsAgg;
+  cachedPriceBoundsExpiry = now + 60 * 1000;
+  return priceBoundsAgg;
+};
+
 const generateSlug = (text) => {
   return text
     .toString()
@@ -118,6 +157,19 @@ export const getAllProductsService = async (query = {}) => {
   if (query.categoryId) {
     filter.categoryId = query.categoryId;
   }
+  if (query.variantId && query.variantId !== 'all') {
+    const rawIds = Array.isArray(query.variantId) ? query.variantId : query.variantId.split(',').map((s) => s.trim()).filter(Boolean);
+    const validVariantIds = rawIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    if (validVariantIds.length > 0) {
+      const links = await ProductVariantLink.find({ productVariantId: { $in: validVariantIds } }).select('productId');
+      const matchedProductIds = links.map((l) => l.productId);
+      if (filter._id) {
+        filter._id = { $in: matchedProductIds.filter((id) => filter._id.$in.map(String).includes(String(id))) };
+      } else {
+        filter._id = { $in: matchedProductIds };
+      }
+    }
+  }
   if (query.isFeatured !== undefined) {
     filter.isFeatured = query.isFeatured === 'true' || query.isFeatured === true;
   }
@@ -135,17 +187,51 @@ export const getAllProductsService = async (query = {}) => {
     ];
   }
 
-  // Min & Max price range filtering
+  // Min & Max price range filtering (supporting effective price)
   if (
     (query.minPrice !== undefined && query.minPrice !== '') ||
     (query.maxPrice !== undefined && query.maxPrice !== '')
   ) {
-    filter.price = {};
-    if (query.minPrice !== undefined && query.minPrice !== '') {
-      filter.price.$gte = Number(query.minPrice);
+    const minP = query.minPrice !== undefined && query.minPrice !== '' ? Number(query.minPrice) : null;
+    const maxP = query.maxPrice !== undefined && query.maxPrice !== '' ? Number(query.maxPrice) : null;
+
+    const priceConditions = [];
+    if (minP !== null && !isNaN(minP)) {
+      priceConditions.push({
+        $or: [
+          { $and: [{ discountPrice: { $gt: 0 } }, { discountPrice: { $gte: minP } }] },
+          {
+            $and: [
+              { $or: [{ discountPrice: null }, { discountPrice: { $exists: false } }, { discountPrice: { $lte: 0 } }] },
+              { price: { $gte: minP } },
+            ],
+          },
+        ],
+      });
     }
-    if (query.maxPrice !== undefined && query.maxPrice !== '') {
-      filter.price.$lte = Number(query.maxPrice);
+    if (maxP !== null && !isNaN(maxP)) {
+      priceConditions.push({
+        $or: [
+          { $and: [{ discountPrice: { $gt: 0 } }, { discountPrice: { $lte: maxP } }] },
+          {
+            $and: [
+              { $or: [{ discountPrice: null }, { discountPrice: { $exists: false } }, { discountPrice: { $lte: 0 } }] },
+              { price: { $lte: maxP } },
+            ],
+          },
+        ],
+      });
+    }
+
+    if (priceConditions.length > 0) {
+      if (filter.$or) {
+        filter.$and = [{ $or: filter.$or }, ...priceConditions];
+        delete filter.$or;
+      } else if (filter.$and) {
+        filter.$and.push(...priceConditions);
+      } else {
+        filter.$and = priceConditions;
+      }
     }
   }
 
@@ -170,7 +256,13 @@ export const getAllProductsService = async (query = {}) => {
   const page = Math.max(1, parseInt(query.page || 1, 10));
   const limit = query.limit !== undefined ? Math.max(0, parseInt(query.limit, 10)) : (isPaginated ? 12 : 0);
 
-  const totalProducts = await Product.countDocuments(filter);
+  const [totalProducts, priceBoundsAgg] = await Promise.all([
+    Product.countDocuments(filter),
+    getCachedPriceBounds(),
+  ]);
+
+  const globalMinPrice = priceBoundsAgg[0]?.minPrice != null ? Math.floor(priceBoundsAgg[0].minPrice) : 10;
+  const globalMaxPrice = priceBoundsAgg[0]?.maxPrice != null ? Math.ceil(priceBoundsAgg[0].maxPrice) : 99999;
 
   let productQuery = Product.find(filter)
     .populate('categoryId', 'name slug isFeatured')
@@ -218,6 +310,10 @@ export const getAllProductsService = async (query = {}) => {
       limit: effectiveLimit,
       hasNextPage: page < totalPages,
       hasPrevPage: page > 1,
+    },
+    priceBounds: {
+      minPrice: globalMinPrice,
+      maxPrice: globalMaxPrice > globalMinPrice ? globalMaxPrice : globalMinPrice + 1000,
     },
   };
 };
@@ -286,6 +382,7 @@ export const createProductService = async ({
   isFeatured = false,
   isActive = true,
   images = [],
+  colors = [],
   variantIds = [],
   variants = [],
   seo = undefined,
@@ -332,6 +429,12 @@ export const createProductService = async ({
 
   try {
     const opts = session ? { session } : {};
+    const finalImages = Array.isArray(images) ? images : [];
+    let finalColors = Array.isArray(colors) ? colors : [];
+    if (finalColors.length > 0 && finalColors.length !== finalImages.length) {
+      throw new ApiError(400, 'Number of colors must match the number of images');
+    }
+
     const [product] = await Product.create(
       [
         {
@@ -344,7 +447,8 @@ export const createProductService = async ({
           discountPrice: cleanDiscountPrice,
           isFeatured: Boolean(isFeatured),
           isActive: Boolean(isActive),
-          images: Array.isArray(images) ? images : [],
+          images: finalImages,
+          colors: finalColors,
           seo: seo || undefined,
         },
       ],
@@ -365,6 +469,7 @@ export const createProductService = async ({
     if (useTransaction && session) {
       await session.commitTransaction();
     }
+    invalidatePriceBoundsCache();
     return getProductByIdService(product.id);
   } catch (error) {
     if (useTransaction && session) {
@@ -392,6 +497,7 @@ export const updateProductService = async (
     isFeatured,
     isActive,
     images,
+    colors,
     variantIds,
     variants,
     seo,
@@ -437,6 +543,10 @@ export const updateProductService = async (
     if (isFeatured !== undefined) product.isFeatured = Boolean(isFeatured);
     if (isActive !== undefined) product.isActive = Boolean(isActive);
     if (images !== undefined) product.images = Array.isArray(images) ? images : [];
+    if (colors !== undefined) product.colors = Array.isArray(colors) ? colors : [];
+    if (product.colors.length > 0 && product.colors.length !== product.images.length) {
+      throw new ApiError(400, 'Number of colors must match the number of images');
+    }
 
     if (categoryId !== undefined) {
       if (!categoryId) {
@@ -493,6 +603,7 @@ export const updateProductService = async (
     if (useTransaction && session) {
       await session.commitTransaction();
     }
+    invalidatePriceBoundsCache();
     return getProductByIdService(id);
   } catch (error) {
     if (useTransaction && session) {
@@ -533,6 +644,7 @@ export const deleteProductService = async (id) => {
     if (useTransaction && session) {
       await session.commitTransaction();
     }
+    invalidatePriceBoundsCache();
     return product;
   } catch (error) {
     if (useTransaction && session) {

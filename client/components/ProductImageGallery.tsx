@@ -2,13 +2,18 @@
 
 import React, { useState, useRef, useCallback } from "react";
 import Image from "next/image";
+import dynamic from "next/dynamic";
 import { Package, Maximize2 } from "lucide-react";
-import Lightbox from "yet-another-react-lightbox";
 import Zoom from "yet-another-react-lightbox/plugins/zoom";
-import "yet-another-react-lightbox/styles.css";
+
+const Lightbox = dynamic(() => import("yet-another-react-lightbox"), {
+  ssr: false,
+});
 
 interface ProductImageGalleryProps {
   images: string[];
+  colors?: string[];
+  selectedColor?: string | null;
   productName: string;
   isOnSale: boolean;
   discountPercent: number;
@@ -20,6 +25,8 @@ interface ProductImageGalleryProps {
 
 export function ProductImageGallery({
   images,
+  colors,
+  selectedColor,
   productName,
   isOnSale,
   discountPercent,
@@ -92,7 +99,7 @@ export function ProductImageGallery({
               handleOpenLightbox();
             }
           }}
-          className="relative w-full h-96 sm:h-[460px] rounded-xl overflow-hidden flex items-center justify-center bg-off-white border border-maroon-100/80 shadow-xs cursor-zoom-in group select-none focus-visible:ring-2 focus-visible:ring-maroon-700 focus-visible:outline-none"
+          className="relative w-full aspect-[4/5] max-w-[480px] mx-auto rounded-2xl overflow-hidden flex items-center justify-center bg-off-white border border-maroon-100/80 shadow-xs cursor-zoom-in group select-none focus-visible:ring-2 focus-visible:ring-maroon-700 focus-visible:outline-none"
           title="Click or tap to view full screen with pinch zoom"
         >
           {currentImage ? (
@@ -111,7 +118,7 @@ export function ProductImageGallery({
                 alt={productName}
                 fill
                 sizes="(max-width: 1024px) 100vw, 40vw"
-                className="object-contain"
+                className="object-cover"
                 priority
               />
             </div>
@@ -130,26 +137,41 @@ export function ProductImageGallery({
 
       {images.length > 1 && (
         <div className="flex items-center justify-center gap-2.5 mt-4 pt-3 border-t border-maroon-100/80 w-full overflow-x-auto overflow-y-hidden py-1 scrollbar-none">
-          {images.map((imgUrl, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => onSelectImageIndex(idx)}
-              className={`relative w-14 h-14 rounded-lg overflow-hidden border-2 transition-all cursor-pointer shrink-0 ${
-                selectedImageIndex === idx
-                  ? "border-maroon-900 ring-2 ring-maroon-700/30 scale-105"
-                  : "border-maroon-200 hover:border-maroon-500 opacity-70 hover:opacity-100"
-              }`}
-            >
-              <Image
-                src={imgUrl}
-                alt={`${productName} thumbnail ${idx + 1}`}
-                fill
-                sizes="56px"
-                className="object-cover"
-              />
-            </button>
-          ))}
+          {images.map((imgUrl, idx) => {
+            const isSelected = selectedImageIndex === idx;
+            const imgColor = colors && colors[idx];
+            const isMatchingColor = !selectedColor || (imgColor && imgColor.toLowerCase() === selectedColor.toLowerCase());
+
+            return (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => onSelectImageIndex(idx)}
+                className={`relative w-14 aspect-[4/5] rounded-lg overflow-hidden border-2 transition-all cursor-pointer shrink-0 ${
+                  isSelected
+                    ? "border-maroon-900 ring-2 ring-maroon-700/40 scale-105 opacity-100"
+                    : isMatchingColor
+                    ? "border-maroon-200 hover:border-maroon-500 opacity-90 hover:opacity-100"
+                    : "border-maroon-100 opacity-40 hover:opacity-80"
+                }`}
+              >
+                <Image
+                  src={imgUrl}
+                  alt={`${productName} thumbnail ${idx + 1}`}
+                  fill
+                  sizes="56px"
+                  className="object-cover"
+                />
+                {imgColor && (
+                  <span
+                    className="absolute bottom-1 right-1 w-2.5 h-2.5 rounded-full border border-white shadow-xs z-10"
+                    style={{ backgroundColor: imgColor }}
+                    title={`Color: ${imgColor}`}
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
 

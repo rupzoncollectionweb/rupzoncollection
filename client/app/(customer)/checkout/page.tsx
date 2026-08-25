@@ -32,6 +32,8 @@ import { useCreateOrderMutation } from "@/hooks/useOrderQueries";
 import { getCheckoutSchema, CheckoutInput } from "@/lib/validations/order";
 import { CheckoutSkeleton, OrderSuccessSkeleton } from "@/components/skeletons";
 import { useLanguage } from "@/lib/i18n/LanguageContext";
+import { trackInitiateCheckout, trackPurchase } from "@/lib/meta-pixel";
+import { trackGaBeginCheckout, trackGaPurchase } from "@/lib/gtag";
 
 import { useSiteSettingsQuery } from "@/hooks/useSettingsQueries";
 import { useUserAddressesQuery } from "@/hooks/useAddressQueries";
@@ -70,6 +72,16 @@ export default function CheckoutPage() {
   const addresses = addressesRes?.data || [];
 
   const hasInitializedAddressRef = useRef(false);
+  const hasTrackedInitiateCheckoutRef = useRef(false);
+
+  // Track InitiateCheckout / begin_checkout on page load if cart has items
+  useEffect(() => {
+    if (isHydrated && !isCartLoading && cartItems.length > 0 && !hasTrackedInitiateCheckoutRef.current) {
+      trackInitiateCheckout(cartItems, subtotal);
+      trackGaBeginCheckout(cartItems, subtotal);
+      hasTrackedInitiateCheckoutRef.current = true;
+    }
+  }, [isHydrated, isCartLoading, cartItems, subtotal]);
 
   // autofill user details & default address when authenticated
   useEffect(() => {
@@ -117,6 +129,8 @@ export default function CheckoutPage() {
             ? item.productVariantId
             : undefined,
         selectedVariantLabel: item.size,
+        color: item.color,
+        imageUrl: item.imageUrl,
         quantity: item.quantity,
       })),
       guestCartItems: !isAuthenticated
@@ -126,6 +140,9 @@ export default function CheckoutPage() {
               typeof item.productVariantId === "string" && item.productVariantId !== item.productId
                 ? item.productVariantId
                 : undefined,
+            selectedVariantLabel: item.size,
+            color: item.color,
+            imageUrl: item.imageUrl,
             quantity: item.quantity,
           }))
         : [],
@@ -143,6 +160,27 @@ export default function CheckoutPage() {
     createOrderMutation.mutate(orderPayload, {
       onSuccess: (response) => {
         const { order, user: orderUser, token } = response.data;
+        const orderedItems = response.data.items && response.data.items.length > 0 ? response.data.items : cartItems;
+
+        const storageKey = `cc_tracked_order_${order.orderNumber}`;
+        if (typeof window !== "undefined") {
+          sessionStorage.setItem(storageKey, "true");
+        }
+
+        // Track Purchase event with eventID for CAPI deduplication
+        trackPurchase({
+          orderNumber: order.orderNumber,
+          total: order.total,
+          items: orderedItems,
+        });
+
+        // Track GA4 purchase event
+        trackGaPurchase({
+          orderNumber: order.orderNumber,
+          total: order.total,
+          shipping: deliveryCharge,
+          items: orderedItems,
+        });
 
         if (token && orderUser) {
           toast.success(t.checkout.accountRegisteredToast(orderUser.name));
@@ -179,7 +217,7 @@ export default function CheckoutPage() {
 
   return (
     <div className="min-h-screen bg-off-white text-text-main flex flex-col font-sans">
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-8 w-full flex-1">
+      <main className="w-full max-w-[1720px] mx-auto px-4 sm:px-8 lg:px-12 py-8 w-full flex-1">
         {cartItems.length === 0 && !createOrderMutation.isSuccess && !createOrderMutation.isPending ? (
           <div className="py-8 sm:py-12 flex flex-col justify-between min-h-[70vh]">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center max-w-5xl mx-auto w-full my-auto">
@@ -459,28 +497,40 @@ export default function CheckoutPage() {
                   <ShoppingBag className="w-5 h-5 text-maroon-700" />
                 </div>
 
-                <div className="space-y-4 max-h-72 overflow-y-auto pr-1">
-                  {cartItems.map((item) => {
+                <div className="space-y-3.5 max-h-[420px] overflow-y-auto pr-1 scrollbar-thin">
+                  {cartItems.map((item, idx) => {
                     const itemKey = item.productVariantId || item.productId;
+                    const rowKey = `${itemKey}_${item.size || "std"}_${item.color || "none"}_${idx}`;
                     return (
                       <div
-                        key={itemKey}
-                        className="flex items-center justify-between p-3.5 bg-off-white rounded-xl border border-maroon-100"
+                        key={rowKey}
+                        className="flex items-center justify-between p-3.5 bg-off-white rounded-xl border border-maroon-100 shadow-2xs"
                       >
-                        <div className="w-12 h-12 rounded-lg overflow-hidden bg-white border border-maroon-200 flex items-center justify-center shrink-0 relative mr-3">
+                        <div className="w-12 h-14 sm:w-14 sm:h-16 aspect-[4/5] rounded-lg overflow-hidden bg-white border border-maroon-200 flex items-center justify-center shrink-0 relative mr-3">
                           {item.imageUrl ? (
-                            <Image src={item.imageUrl} alt={item.name} fill sizes="48px" className="object-cover" />
+                            <Image src={item.imageUrl} alt={item.name} fill sizes="56px" className="object-cover" />
                           ) : (
                             <Package className="w-5 h-5 text-maroon-300" />
                           )}
                         </div>
 
-                        <div className="flex-1 space-y-0.5 pr-2">
-                          <div className="flex items-center space-x-1.5">
+                        <div className="flex-1 space-y-0.5 pr-2 min-w-0">
+                          <div className="flex items-center space-x-1.5 flex-wrap gap-y-1">
                             <h4 className="font-semibold text-xs text-maroon-900 line-clamp-1">{item.name}</h4>
                             <span className="text-[10px] font-bold font-mono text-maroon-700 bg-white border border-maroon-200 px-1.5 py-0.2 rounded-sm shrink-0">
                               {item.size}
                             </span>
+                            {item.color && (
+                              <span
+                                className="inline-flex items-center text-[10px] font-bold text-maroon-700 bg-white border border-maroon-200 p-0.5 rounded shrink-0 shadow-2xs"
+                                title={`Color: ${item.color}`}
+                              >
+                                <span
+                                  className="w-3.5 h-3.5 rounded-xs border border-black/20 shrink-0"
+                                  style={{ backgroundColor: item.color }}
+                                />
+                              </span>
+                            )}
                           </div>
                           <span className="text-xs font-mono text-maroon-700 block">
                             ৳{item.price.toFixed(2)} × {item.quantity}
@@ -492,7 +542,7 @@ export default function CheckoutPage() {
                             <button
                               type="button"
                               disabled={item.quantity <= 1}
-                              onClick={() => updateQuantity(itemKey, item.quantity - 1)}
+                              onClick={() => updateQuantity(itemKey, item.quantity - 1, item.color)}
                               className="p-1 text-maroon-800 hover:bg-maroon-100 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <Minus className="w-3.5 h-3.5" />
@@ -502,7 +552,7 @@ export default function CheckoutPage() {
                             </span>
                             <button
                               type="button"
-                              onClick={() => updateQuantity(itemKey, item.quantity + 1)}
+                              onClick={() => updateQuantity(itemKey, item.quantity + 1, item.color)}
                               className="p-1 text-maroon-800 hover:bg-maroon-100 transition-colors cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
@@ -511,7 +561,7 @@ export default function CheckoutPage() {
 
                           <button
                             type="button"
-                            onClick={() => removeItem(itemKey)}
+                            onClick={() => removeItem(itemKey, item.color)}
                             className="p-1.5 text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
                             title={t.cartDrawer.removeItem}
                           >

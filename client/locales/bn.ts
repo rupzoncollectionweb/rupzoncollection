@@ -133,6 +133,24 @@ export const bn = {
     previous: "পূর্ববর্তী",
     next: "পরবর্তী",
     noProductsFound: "আপনার অনুসন্ধান বা ফিল্টারের সাথে কোনো পণ্য পাওয়া যায়নি।",
+    featureCodTitle: "ক্যাশ অন ডেলিভারি",
+    featureCodDesc: "পণ্য দেখে টাকা দিন",
+    featureReturnTitle: "সহজ রিটার্ন পলিসি",
+    featureReturnDesc: "নিশ্চিন্তে রিটার্ন সুবিধা",
+    featureDeliveryTitle: "সারা দেশে ডেলিভারি",
+    featureDeliveryDesc: "দ্রুত ও নিরাপদ সার্ভিস",
+    featureSupportTitle: "২৪/৭ কাস্টমার সাপোর্ট",
+    featureSupportDesc: "আমরা আছি আপনার পাশে",
+    filtersLabel: "ফিল্টার:",
+    resetAllFilters: "সব রিসেট করুন",
+    filterBtn: "ফিল্টার",
+    filtersModalTitle: "ক্যাটাগরি ও ফিল্টার",
+    applyFilters: "ফিল্টার প্রয়োগ করুন",
+    ageRangeFilter: "বয়সের গ্রুপ ফিল্টার",
+    allAges: "সকল বয়স",
+    ageRanges: "বয়সের গ্রুপসমূহ",
+    categoriesTitle: "ক্যাটাগরি সমূহ",
+    browseByCategory: "ক্যাটাগরি অনুযায়ী ব্রাউজ করুন",
   },
 
   // Product Details
@@ -164,6 +182,8 @@ export const bn = {
     returnPolicyFallback: "পণ্য গ্রহণের ৭ দিনের মধ্যে অব্যবহৃত এবং মূল প্যাকেজিং সহ পণ্য পরিবর্তন বা রিটার্ন সুবিধা প্রযোজ্য। যেকোনো সহায়তায় আমাদের কল করুন।",
     productCodeCopied: "পণ্য কোড কপি করা হয়েছে!",
     copyProductCode: "পণ্য কোড কপি করুন",
+    selectColor: "রঙ নির্বাচন করুন",
+    allColors: "সবগুলো",
   },
 
   // Checkout Page
